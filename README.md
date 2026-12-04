@@ -25,26 +25,58 @@ Asking right inside the main session has real downsides:
 
 ## Installation
 
-### Option 1: Install via Antigravity CLI
+### Quick Install (Global — Recommended, works across all projects)
 
-```sh
-agy plugin install https://github.com/juanchaopan/qa-fork
+**Windows (PowerShell):**
+
+```powershell
+git clone https://github.com/juanchaopan/qa-fork "$env:USERPROFILE\.gemini\config\plugins\qa-fork"
 ```
 
-### Option 2: Manual install (Global or Project-local)
+**Windows (CMD):**
 
-Clone or copy this repo into your Antigravity plugins directory:
+```cmd
+git clone https://github.com/juanchaopan/qa-fork "%USERPROFILE%\.gemini\config\plugins\qa-fork"
+```
 
-- **Global (all workspaces)**:
-  - Windows: `%USERPROFILE%\.gemini\config\plugins\qa-fork\`
-  - macOS / Linux: `~/.gemini/config/plugins/qa-fork/`
-- **Project-local**: `<repo>/.agents/plugins/qa-fork/`
-
-Restart `agy` (hooks load at CLI startup), then verify:
+**macOS / Linux:**
 
 ```sh
-agy plugin list
+git clone https://github.com/juanchaopan/qa-fork ~/.gemini/config/plugins/qa-fork
 ```
+
+> **Alternative (`agy plugin install`)**: Clone the repo anywhere, then install from the local directory:
+> ```sh
+> git clone https://github.com/juanchaopan/qa-fork
+> agy plugin install ./qa-fork
+> ```
+
+### Project-Local Install (Team / Single Repo)
+
+```sh
+git clone https://github.com/juanchaopan/qa-fork .agents/plugins/qa-fork
+```
+
+### Activate & Verify
+
+1. **Restart `agy`** (Antigravity CLI loads plugin hooks at startup).
+2. Verify installation:
+   ```sh
+   agy plugin list
+   ```
+   You should see: `qa-fork (enabled, 1.0.0) · Components: 1 skill, 1 hook`.
+3. Inside any `agy` conversation, type `/qa` — or run `/qa --install-hotkey` to enable the optional zero-trace **`Alt+Shift+Q`** hotkey.
+
+### Update & Uninstall
+
+- **Update** (global install):
+  - Windows PowerShell: `git -C "$env:USERPROFILE\.gemini\config\plugins\qa-fork" pull`
+  - macOS / Linux: `git -C ~/.gemini/config/plugins/qa-fork pull`
+- **Uninstall**:
+  ```sh
+  agy plugin uninstall qa-fork
+  ```
+  (If you installed the optional hotkey, run `/qa --uninstall-hotkey` first.)
 
 ---
 
