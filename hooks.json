@@ -1,0 +1,19 @@
+{
+  "qa-instant-fork": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "set _='& call scripts\\qa-hook.cmd & exit /b & rem ' && sh scripts/qa-hook.sh",
+        "timeout": 20
+      }
+    ],
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "set _='& call scripts\\qa-session-start.cmd & exit /b & rem ' && sh scripts/qa-session-start.sh",
+        "timeout": 15
+      }
+    ]
+  }
+}
