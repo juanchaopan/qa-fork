@@ -433,11 +433,11 @@ esac
 
 if [ "$IS_HOOK_MODE" = "1" ]; then
     if [ "$LAUNCH_OK" = "1" ]; then
-        RC_INFO=$([ "$NO_REMOTE_CONTROL" = "1" ] && printf 'Remote Control 已关闭' || printf 'Remote Control 已开启（手机浏览器打开新窗口链接即可追问）')
-        CLEAN_INFO=$([ "$KEEP_SESSION" = "1" ] && printf '已启用 --keep，退出后保留会话' || printf '在新窗口输入 /exit 退出后会自动删除临时会话并关闭分屏')
-        MSG="已零 AI 直开 Q&A 伴随会话（模型: $RESOLVED_MODEL | 终端: $TERMINAL_MODE | $RC_INFO | $CLEAN_INFO）。原会话未受影响。"
+        RC_INFO=$([ "$NO_REMOTE_CONTROL" = "1" ] && printf 'Remote Control OFF' || printf 'Remote Control ON (open the URL in the side pane on your phone)')
+        CLEAN_INFO=$([ "$KEEP_SESSION" = "1" ] && printf '--keep enabled (session retained on exit)' || printf 'type /exit in the side pane to auto-delete the temp session and close')
+        MSG="Opened side Q&A companion with zero main-model tokens (model: $RESOLVED_MODEL | terminal: $TERMINAL_MODE | $RC_INFO | $CLEAN_INFO). Main session untouched."
     else
-        MSG="未检测到可用的图形终端或分屏器（如 tmux / iTerm2 / Terminal / gnome-terminal）。你可以手动在另一个终端执行：sh $LAUNCHER_FILE"
+        MSG="No supported GUI terminal or multiplexer detected (tmux / iTerm2 / Terminal / gnome-terminal). Run manually in another terminal: sh $LAUNCHER_FILE"
     fi
     run_lib terminate-json "$MSG"
     exit 0

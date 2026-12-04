@@ -47,7 +47,7 @@ function Write-HookPassThrough {
 
 function Write-HookTerminateMessage {
     param([string]$Message)
-    # NOTE: Do NOT include systemMessage.metadata — Antigravity's ScrubInternalFields
+    # NOTE: Do NOT include systemMessage.metadata - Antigravity's ScrubInternalFields
     # panics on map<string,string> metadata fields in PreInvocation responses.
     $resp = [ordered]@{
         injectSteps = @(
@@ -319,7 +319,7 @@ function Get-ConversationPreview {
                                 $qf = (Format-AskQuestionCall -ToolCall $tc) -replace '\s+', ' '
                                 if (-not [string]::IsNullOrWhiteSpace($qf)) {
                                     if ($qf.Length -gt 75) { $qf = $qf.Substring(0, 75) + "..." }
-                                    $lastSnippet = "[选择题] $qf"
+                                    $lastSnippet = "[Choice] $qf"
                                     break
                                 }
                             }
@@ -335,7 +335,7 @@ function Get-ConversationPreview {
                     $c = ($c -replace '\s+', ' ').Trim()
                     if ($c -and $c -notmatch '(?is)^/qa(\s|$)') {
                         if ($c.Length -gt 75) { $c = $c.Substring(0, 75) + "..." }
-                        $lastSnippet = "用户: $c"
+                        $lastSnippet = "User: $c"
                         break
                     }
                 } catch { }
@@ -450,7 +450,7 @@ function Select-MainConversationInteractive {
 
     $maxShow = [Math]::Min($Candidates.Count, 6)
     Write-Host ""
-    Write-Host "检测到 $maxShow 个活跃主会话，请选择要 Fork 的来源会话（直接回车选 [1]，按 q 取消）：" -ForegroundColor Cyan
+    Write-Host "Multiple active main sessions detected ($maxShow). Choose one to fork (Enter = [1], q = cancel):" -ForegroundColor Cyan
     Write-Host ""
     for ($i = 0; $i -lt $maxShow; $i++) {
         $c = $Candidates[$i]
@@ -458,11 +458,11 @@ function Select-MainConversationInteractive {
         $shortId = $c.ConversationId.Substring(0, 8)
         Write-Host ("  [{0}] ({1}) {2}  [{3}]" -f ($i + 1), $age, $c.Title, $shortId) -ForegroundColor White
         if (-not [string]::IsNullOrWhiteSpace($c.LastSnippet)) {
-            Write-Host ("      最新: {0}" -f $c.LastSnippet) -ForegroundColor DarkGray
+            Write-Host ("      Latest: {0}" -f $c.LastSnippet) -ForegroundColor DarkGray
         }
     }
     Write-Host ""
-    $choice = Read-Host "输入编号 [1-$maxShow] (默认 1)"
+    $choice = Read-Host "Select [1-$maxShow] (default 1)"
     $choice = ([string]$choice).Trim()
     if ([string]::IsNullOrWhiteSpace($choice)) { return $Candidates[0] }
     if ($choice -ieq "q") { exit 0 }
@@ -470,7 +470,7 @@ function Select-MainConversationInteractive {
     if ([int]::TryParse($choice, [ref]$num) -and $num -ge 1 -and $num -le $maxShow) {
         return $Candidates[$num - 1]
     }
-    Write-Host "无效输入，默认选择 [1]。" -ForegroundColor Yellow
+    Write-Host "Invalid selection; defaulting to [1]." -ForegroundColor Yellow
     return $Candidates[0]
 }
 
@@ -656,7 +656,7 @@ The user is now asking follow-up questions about the main conversation above. An
 
 ## Role & Rules
 You are an independent, lightweight **read-only Q&A companion** forked from an active main Antigravity conversation so the user can ask unlimited follow-up questions without affecting the main session.
-- You ALREADY have the main conversation's history below — never ask the user "what conversation/file are you referring to?" when the answer is in the history or source files below.
+- You ALREADY have the main conversation's history below - never ask the user "what conversation/file are you referring to?" when the answer is in the history or source files below.
 - **Live Updates & New Subagents**: The history below is a snapshot taken when this Q&A session opened. Whenever the user asks about newer turns, latest progress, or newly spawned subagents not shown below, immediately read the tail of `Compact Transcript` (`transcript.jsonl`) to check the live main conversation; if it shows a subagent `conversationId` (e.g. from `invoke_subagent`), also read ``$brainRoot\<subagent-id>\.system_generated\logs\transcript.jsonl`` to inspect that subagent's live progress.
 - Stay **read-only** by default: you may read workspace files, artifacts, and the source transcripts below if needed, but do **not** edit files or run mutating commands unless the user explicitly asks.
 - Answer concisely in the same language the user used in the conversation below.
@@ -713,7 +713,7 @@ if ($isHookMode) {
     if ($qaArgs.InstallHotkey -or $qaArgs.UninstallHotkey) {
         $installer = Join-Path $scriptDir "install-hotkey.ps1"
         if (-not (Test-Path -LiteralPath $installer)) {
-            Write-HookTerminateMessage -Message "未找到快捷键安装脚本: $installer"
+            Write-HookTerminateMessage -Message "Hotkey installer script not found: $installer"
         }
         $instArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $installer)
         if ($qaArgs.UninstallHotkey) {
@@ -1139,13 +1139,13 @@ if ($terminalMode -eq "wt-split-pane" -or $terminalMode -eq "wt-new-window") {
 
 if ($isHookMode) {
     $modeLabel = switch ($actualMode) {
-        "wt-split-pane"     { "Windows Terminal 右侧分屏" }
-        "wt-new-window"     { "Windows Terminal 独立新窗口" }
-        default             { "独立新窗口" }
+        "wt-split-pane"     { "Windows Terminal right split pane" }
+        "wt-new-window"     { "Windows Terminal new window" }
+        default             { "standalone window" }
     }
-    $rcInfo = if ($remoteControlEnabled) { "Remote Control 已开启（手机浏览器打开新窗口链接即可追问）" } else { "Remote Control 已关闭" }
-    $cleanInfo = if ($autoClean) { "在右侧输入 /exit 退出后会自动删除临时会话并关闭分屏" } else { "已启用 --keep，退出后保留会话" }
-    $msg = "已零 AI 直开 Q&A 伴随会话（模型: $resolvedModel | 终端: $($envInfo.ShellType) · $modeLabel | $rcInfo | $cleanInfo）。原会话未受影响。"
+    $rcInfo = if ($remoteControlEnabled) { "Remote Control ON (open the URL in the side pane on your phone)" } else { "Remote Control OFF" }
+    $cleanInfo = if ($autoClean) { "type /exit in the side pane to auto-delete the temp session and close" } else { "--keep enabled (session retained on exit)" }
+    $msg = "Opened side Q&A companion with zero main-model tokens (model: $resolvedModel | shell: $($envInfo.ShellType) / $modeLabel | $rcInfo | $cleanInfo). Main session untouched."
     Write-HookTerminateMessage -Message $msg
 }
 

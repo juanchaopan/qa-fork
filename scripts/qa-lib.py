@@ -226,7 +226,7 @@ def build_handoff(transcript_file: str, orig_conv_id: str, work_dir: str, artifa
         "## Role & Rules\n"
         "You are an independent, lightweight **read-only Q&A companion** forked from an active main Antigravity conversation "
         "so the user can ask unlimited follow-up questions without affecting the main session.\n"
-        "- You ALREADY have the main conversation's history below — never ask the user \"what conversation/file are you referring to?\" when the answer is in the history or source files below.\n"
+        "- You ALREADY have the main conversation's history below - never ask the user \"what conversation/file are you referring to?\" when the answer is in the history or source files below.\n"
         f"- **Live Updates & New Subagents**: The history below is a snapshot taken when this Q&A session opened. Whenever the user asks about newer turns, latest progress, or newly spawned subagents not shown below, immediately read the tail of `Compact Transcript` (`transcript.jsonl`) to check the live main conversation; if it shows a subagent `conversationId` (e.g. from `invoke_subagent`), also read `{brain_root}/<subagent-id>/.system_generated/logs/transcript.jsonl` to inspect that subagent's live progress.\n"
         "- Stay **read-only** by default: you may read workspace files, artifacts, and the source transcripts below if needed, but do **not** edit files or run mutating commands unless the user explicitly asks.\n"
         "- Answer concisely in the same language the user used in the conversation below.\n\n"
@@ -291,7 +291,7 @@ def get_preview_snippet(t_path: str):
                         if isinstance(tc, dict) and tc.get("name") == "ask_question":
                             qf = re.sub(r"\s+", " ", format_ask_question(tc)).strip()
                             if qf:
-                                last_snippet = "[选择题] " + ((qf[:75] + "...") if len(qf) > 75 else qf)
+                                last_snippet = "[Choice] " + ((qf[:75] + "...") if len(qf) > 75 else qf)
                                 break
                     if last_snippet:
                         break
@@ -305,7 +305,7 @@ def get_preview_snippet(t_path: str):
                         c = m.group(1).strip()
                     c = re.sub(r"\s+", " ", c).strip()
                     if c and not re.match(r"(?is)^/qa(\s|$)", c):
-                        last_snippet = "用户: " + ((c[:75] + "...") if len(c) > 75 else c)
+                        last_snippet = "User: " + ((c[:75] + "...") if len(c) > 75 else c)
                         break
                 except Exception:
                     pass
@@ -387,12 +387,12 @@ def cmd_pick_main_sh(app_data_dir: str, agy_bin: str, no_prompt: bool):
     chosen = cands[0]
     if len(cands) > 1 and not no_prompt:
         show = cands[:6]
-        sys.stderr.write(f"\n检测到 {len(show)} 个活跃主会话，请选择要 Fork 的来源会话（直接回车选 [1]，按 q 取消）：\n\n")
+        sys.stderr.write(f"\nMultiple active main sessions detected ({len(show)}). Choose one to fork (Enter = [1], q = cancel):\n\n")
         for idx, c in enumerate(show, 1):
             sys.stderr.write(f"  [{idx}] ({c['age']}) {c['title']}  [{c['conversationId'][:8]}]\n")
             if c.get("snippet"):
-                sys.stderr.write(f"      最新: {c['snippet']}\n")
-        sys.stderr.write(f"\n输入编号 [1-{len(show)}] (默认 1): ")
+                sys.stderr.write(f"      Latest: {c['snippet']}\n")
+        sys.stderr.write(f"\nSelect [1-{len(show)}] (default 1): ")
         sys.stderr.flush()
         choice = ""
         try:

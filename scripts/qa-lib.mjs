@@ -192,7 +192,7 @@ function buildHandoff(transcriptFile, origConvId, workDir, artifactDir, userQues
     "# Independent Q&A Fork of Main Conversation (Injected Session Context)\n\n" +
     "## Role & Rules\n" +
     "You are an independent, lightweight **read-only Q&A companion** forked from an active main Antigravity conversation so the user can ask unlimited follow-up questions without affecting the main session.\n" +
-    '- You ALREADY have the main conversation\'s history below — never ask the user "what conversation/file are you referring to?" when the answer is in the history or source files below.\n' +
+    '- You ALREADY have the main conversation\'s history below - never ask the user "what conversation/file are you referring to?" when the answer is in the history or source files below.\n' +
     `- **Live Updates & New Subagents**: The history below is a snapshot taken when this Q&A session opened. Whenever the user asks about newer turns, latest progress, or newly spawned subagents not shown below, immediately read the tail of \`Compact Transcript\` (\`transcript.jsonl\`) to check the live main conversation; if it shows a subagent \`conversationId\` (e.g. from \`invoke_subagent\`), also read \`${brainRoot}/<subagent-id>/.system_generated/logs/transcript.jsonl\` to inspect that subagent's live progress.\n` +
     "- Stay **read-only** by default: you may read workspace files, artifacts, and the source transcripts below if needed, but do **not** edit files or run mutating commands unless the user explicitly asks.\n" +
     "- Answer concisely in the same language the user used in the conversation below.\n\n" +
@@ -262,7 +262,7 @@ function getPreviewSnippet(tPath) {
               if (tc && tc.name === "ask_question") {
                 const qf = formatAskQuestion(tc).replace(/\s+/g, " ").trim();
                 if (qf) {
-                  lastSnippet = "[选择题] " + (qf.length > 75 ? qf.slice(0, 75) + "..." : qf);
+                  lastSnippet = "[Choice] " + (qf.length > 75 ? qf.slice(0, 75) + "..." : qf);
                   break;
                 }
               }
@@ -277,7 +277,7 @@ function getPreviewSnippet(tPath) {
           if (m) c = m[1].trim();
           c = c.replace(/\s+/g, " ").trim();
           if (c && !/^\/qa(\s|$)/i.test(c)) {
-            lastSnippet = "用户: " + (c.length > 75 ? c.slice(0, 75) + "..." : c);
+            lastSnippet = "User: " + (c.length > 75 ? c.slice(0, 75) + "..." : c);
             break;
           }
         } catch {}
@@ -361,12 +361,12 @@ function cmdPickMainSh(appDataDir, agyBin, noPrompt) {
   let chosen = cands[0];
   if (cands.length > 1 && !noPrompt) {
     const show = cands.slice(0, 6);
-    process.stderr.write(`\n检测到 ${show.length} 个活跃主会话，请选择要 Fork 的来源会话（直接回车选 [1]，按 q 取消）：\n\n`);
+    process.stderr.write(`\nMultiple active main sessions detected (${show.length}). Choose one to fork (Enter = [1], q = cancel):\n\n`);
     show.forEach((c, idx) => {
       process.stderr.write(`  [${idx + 1}] (${c.age}) ${c.title}  [${c.conversationId.slice(0, 8)}]\n`);
-      if (c.snippet) process.stderr.write(`      最新: ${c.snippet}\n`);
+      if (c.snippet) process.stderr.write(`      Latest: ${c.snippet}\n`);
     });
-    process.stderr.write(`\n输入编号 [1-${show.length}] (默认 1): `);
+    process.stderr.write(`\nSelect [1-${show.length}] (default 1): `);
     let choice = "";
     try {
       const fd = fs.openSync("/dev/tty", "r");
