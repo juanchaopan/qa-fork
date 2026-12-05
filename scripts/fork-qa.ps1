@@ -504,107 +504,471 @@ print(json.dumps(out))
 }
 
 function Get-WtLeftPaneVisibleText {
+    $diagOut = ""
     try {
-        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop
-        $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-        if ($null -eq $focused) { return "" }
+        if (-not ("QaWtUia3" -as [type])) {
+            $cs = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
 
-        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-        $root = [System.Windows.Automation.AutomationElement]::RootElement
-        $cur = $focused
-        $win = $null
-        for ($depth = 0; $depth -lt 25 -and $null -ne $cur; $depth++) {
-            if ($cur.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window) {
-                $win = $cur
-                break
+public static class QaWtUia3 {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int left, top, right, bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT { public int x, y; }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [ComImport, Guid("352ffba8-0973-437c-a61f-f64cafd81df9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationCondition { }
+
+    [ComImport, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationElementArray {
+        [PreserveSig] int get_Length(out int length);
+        [PreserveSig] int GetElement(int index, out IUIAutomationElement element);
+    }
+
+    [ComImport, Guid("ce4ae76a-e717-4c98-81ea-47371d028eb6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationTextRangeArray {
+        [PreserveSig] int get_Length(out int length);
+        [PreserveSig] int GetElement(int index, out IUIAutomationTextRange element);
+    }
+
+    [ComImport, Guid("a543cc6a-f4ae-494b-8239-c814481187a8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationTextRange {
+        [PreserveSig] int Clone(out IntPtr clonedRange);
+        [PreserveSig] int Compare(IntPtr range, out int areSame);
+        [PreserveSig] int CompareEndpoints(int srcEndPoint, IntPtr range, int targetEndPoint, out int compValue);
+        [PreserveSig] int ExpandToEnclosingUnit(int textUnit);
+        [PreserveSig] int FindAttribute(int attr, [MarshalAs(UnmanagedType.Struct)] object val, int backward, out IntPtr found);
+        [PreserveSig] int FindText([MarshalAs(UnmanagedType.BStr)] string text, int backward, int ignoreCase, out IntPtr found);
+        [PreserveSig] int GetAttributeValue(int attr, out object value);
+        [PreserveSig] int GetBoundingRectangles(out IntPtr boundingRects);
+        [PreserveSig] int GetEnclosingElement(out IntPtr enclosingElement);
+        [PreserveSig] int GetText(int maxLength, [MarshalAs(UnmanagedType.BStr)] out string text);
+    }
+
+    [ComImport, Guid("32eba289-3583-42c9-9c59-3b6d9a1e9b6a"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationTextPattern {
+        [PreserveSig] int RangeFromPoint(POINT pt, out IUIAutomationTextRange range);
+        [PreserveSig] int RangeFromChild(IUIAutomationElement child, out IUIAutomationTextRange range);
+        [PreserveSig] int GetSelection(out IUIAutomationTextRangeArray ranges);
+        [PreserveSig] int GetVisibleRanges(out IUIAutomationTextRangeArray ranges);
+        [PreserveSig] int get_DocumentRange(out IUIAutomationTextRange range);
+        [PreserveSig] int get_SupportedTextSelection(out int supportedTextSelection);
+    }
+
+    [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationElement {
+        [PreserveSig] int SetFocus();
+        [PreserveSig] int GetRuntimeId(out IntPtr runtimeId);
+        [PreserveSig] int FindFirst(int scope, IUIAutomationCondition condition, out IUIAutomationElement found);
+        [PreserveSig] int FindAll(int scope, IUIAutomationCondition condition, out IUIAutomationElementArray found);
+        [PreserveSig] int FindFirstBuildCache(int scope, IUIAutomationCondition condition, IntPtr cacheRequest, out IUIAutomationElement found);
+        [PreserveSig] int FindAllBuildCache(int scope, IUIAutomationCondition condition, IntPtr cacheRequest, out IUIAutomationElementArray found);
+        [PreserveSig] int BuildUpdatedCache(IntPtr cacheRequest, out IUIAutomationElement updatedElement);
+        [PreserveSig] int GetCurrentPropertyValue(int propertyId, out object retVal);
+        [PreserveSig] int GetCurrentPropertyValueEx(int propertyId, int ignoreDefaultValue, out object retVal);
+        [PreserveSig] int GetCachedPropertyValue(int propertyId, out object retVal);
+        [PreserveSig] int GetCachedPropertyValueEx(int propertyId, int ignoreDefaultValue, out object retVal);
+        [PreserveSig] int GetCurrentPatternAs(int patternId, ref Guid riid, out IntPtr patternObject);
+        [PreserveSig] int GetCachedPatternAs(int patternId, ref Guid riid, out IntPtr patternObject);
+        [PreserveSig] int GetCurrentPattern(int patternId, [MarshalAs(UnmanagedType.IUnknown)] out object patternObject);
+        [PreserveSig] int GetCachedPattern(int patternId, [MarshalAs(UnmanagedType.IUnknown)] out object patternObject);
+        [PreserveSig] int GetCachedParent(out IUIAutomationElement parent);
+        [PreserveSig] int GetCachedChildren(out IUIAutomationElementArray children);
+        [PreserveSig] int get_CurrentProcessId(out int retVal);
+        [PreserveSig] int get_CurrentControlType(out int retVal);
+        [PreserveSig] int get_CurrentLocalizedControlType([MarshalAs(UnmanagedType.BStr)] out string retVal);
+        [PreserveSig] int get_CurrentName([MarshalAs(UnmanagedType.BStr)] out string retVal);
+        [PreserveSig] int get_CurrentAcceleratorKey([MarshalAs(UnmanagedType.BStr)] out string retVal);
+        [PreserveSig] int get_CurrentAccessKey([MarshalAs(UnmanagedType.BStr)] out string retVal);
+        [PreserveSig] int get_CurrentHasKeyboardFocus(out int retVal);
+        [PreserveSig] int get_CurrentIsKeyboardFocusable(out int retVal);
+        [PreserveSig] int get_CurrentIsEnabled(out int retVal);
+        [PreserveSig] int get_CurrentAutomationId([MarshalAs(UnmanagedType.BStr)] out string retVal);
+        [PreserveSig] int get_CurrentClassName([MarshalAs(UnmanagedType.BStr)] out string retVal);
+        [PreserveSig] int get_CurrentHelpText([MarshalAs(UnmanagedType.BStr)] out string retVal);
+        [PreserveSig] int get_CurrentCulture(out int retVal);
+        [PreserveSig] int get_CurrentIsControlElement(out int retVal);
+        [PreserveSig] int get_CurrentIsContentElement(out int retVal);
+        [PreserveSig] int get_CurrentIsPassword(out int retVal);
+        [PreserveSig] int get_CurrentNativeWindowHandle(out IntPtr retVal);
+        [PreserveSig] int get_CurrentItemType([MarshalAs(UnmanagedType.BStr)] out string retVal);
+        [PreserveSig] int get_CurrentIsOffscreen(out int retVal);
+        [PreserveSig] int get_CurrentOrientation(out int retVal);
+        [PreserveSig] int get_CurrentFrameworkId([MarshalAs(UnmanagedType.BStr)] out string retVal);
+        [PreserveSig] int get_CurrentIsRequiredForForm(out int retVal);
+        [PreserveSig] int get_CurrentItemStatus([MarshalAs(UnmanagedType.BStr)] out string retVal);
+        [PreserveSig] int get_CurrentBoundingRectangle(out RECT retVal);
+    }
+
+    [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomation {
+        [PreserveSig] int CompareElements(IUIAutomationElement el1, IUIAutomationElement el2, out int areSame);
+        [PreserveSig] int CompareRuntimeIds(IntPtr runtimeId1, IntPtr runtimeId2, out int areSame);
+        [PreserveSig] int GetRootElement(out IUIAutomationElement root);
+        [PreserveSig] int ElementFromHandle(IntPtr hwnd, out IUIAutomationElement element);
+        [PreserveSig] int ElementFromPoint(POINT pt, out IUIAutomationElement element);
+        [PreserveSig] int GetFocusedElement(out IUIAutomationElement element);
+        [PreserveSig] int GetRootElementBuildCache(IntPtr cacheRequest, out IUIAutomationElement root);
+        [PreserveSig] int ElementFromHandleBuildCache(IntPtr hwnd, IntPtr cacheRequest, out IUIAutomationElement element);
+        [PreserveSig] int ElementFromPointBuildCache(POINT pt, IntPtr cacheRequest, out IUIAutomationElement element);
+        [PreserveSig] int GetFocusedElementBuildCache(IntPtr cacheRequest, out IUIAutomationElement element);
+        [PreserveSig] int CreateTreeWalker(IUIAutomationCondition pCondition, out IntPtr walker);
+        [PreserveSig] int get_ControlViewWalker(out IntPtr walker);
+        [PreserveSig] int get_ContentViewWalker(out IntPtr walker);
+        [PreserveSig] int get_RawViewWalker(out IntPtr walker);
+        [PreserveSig] int get_RawViewCondition(out IUIAutomationCondition condition);
+        [PreserveSig] int get_ControlViewCondition(out IUIAutomationCondition condition);
+        [PreserveSig] int get_ContentViewCondition(out IUIAutomationCondition condition);
+        [PreserveSig] int CreateCacheRequest(out IntPtr cacheRequest);
+        [PreserveSig] int CreateTrueCondition(out IUIAutomationCondition newCondition);
+        [PreserveSig] int CreateFalseCondition(out IUIAutomationCondition newCondition);
+        [PreserveSig] int CreatePropertyCondition(int propertyId, [MarshalAs(UnmanagedType.Struct)] object value, out IUIAutomationCondition newCondition);
+    }
+
+    private static IUIAutomation CreateUia() {
+        try {
+            Type t8 = Type.GetTypeFromCLSID(new Guid("e22ad333-b25f-460c-83d0-0581107395c9"));
+            if (t8 != null) return (IUIAutomation)Activator.CreateInstance(t8);
+        } catch { }
+        Type t = Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e"));
+        return (IUIAutomation)Activator.CreateInstance(t);
+    }
+
+    public static string ReadLeftTermControlText(out string diag) {
+        diag = "";
+        try {
+            IUIAutomation uia = CreateUia();
+            if (uia == null) { diag = "no_uia"; return ""; }
+
+            IUIAutomationElement win = null;
+            IntPtr fg = GetForegroundWindow();
+            if (fg != IntPtr.Zero) {
+                uia.ElementFromHandle(fg, out win);
             }
-            $parent = $walker.GetParent($cur)
-            if ($null -eq $parent -or [System.Windows.Automation.Automation]::Compare($parent, $root)) {
-                $win = $cur
-                break
+            if (win == null) {
+                IUIAutomationElement root = null;
+                uia.GetRootElement(out root);
+                if (root != null) {
+                    IUIAutomationCondition winCond = null;
+                    uia.CreatePropertyCondition(30012, "CASCADIA_HOSTING_WINDOW_CLASS", out winCond);
+                    if (winCond != null) root.FindFirst(2, winCond, out win);
+                }
             }
-            $cur = $parent
-        }
-        if ($null -eq $win) { return "" }
+            if (win == null) { diag = "no_win fg=" + fg.ToInt64(); return ""; }
 
-        $cond = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::ClassNameProperty,
-            "TermControl"
-        )
-        $controls = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-        if ($null -eq $controls -or $controls.Count -lt 2) { return "" }
+            IUIAutomationCondition cond = null;
+            uia.CreatePropertyCondition(30012, "TermControl", out cond);
+            if (cond == null) { diag = "no_cond"; return ""; }
 
-        $focusedRect = $focused.Current.BoundingRectangle
-        $leftSibling = $null
-        $bestGap = [double]::PositiveInfinity
-        $fallbackOther = $null
+            IUIAutomationElementArray arr = null;
+            int count = 0;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                win.FindAll(4, cond, out arr);
+                count = 0;
+                if (arr != null) arr.get_Length(out count);
+                if (count >= 2) break;
+                if (attempt == 0) System.Threading.Thread.Sleep(120);
+            }
+            if (arr == null || count < 1) { diag = "controls=0"; return ""; }
 
-        for ($i = 0; $i -lt $controls.Count; $i++) {
-            $el = $controls.Item($i)
-            try {
-                if ($el.Current.IsOffscreen) { continue }
-                if ([System.Windows.Automation.Automation]::Compare($el, $focused)) { continue }
-                $rect = $el.Current.BoundingRectangle
-                if ($rect.Width -lt 40 -or $rect.Height -lt 40) { continue }
-                if ($null -eq $fallbackOther) { $fallbackOther = $el }
+            IUIAutomationElement focused = null;
+            try { uia.GetFocusedElement(out focused); } catch { }
+            RECT focusedRect = new RECT();
+            bool hasFocusedRect = false;
+            if (focused != null) {
+                try { focused.get_CurrentBoundingRectangle(out focusedRect); hasFocusedRect = (focusedRect.right > focusedRect.left); } catch { }
+            }
 
-                $verticalOverlap = ($rect.Top -lt ($focusedRect.Bottom - 20)) -and ($rect.Bottom -gt ($focusedRect.Top + 20))
-                if ($verticalOverlap -and $rect.Right -le ($focusedRect.Left + 60)) {
-                    $gap = [Math]::Abs($focusedRect.Left - $rect.Right)
-                    if ($gap -lt $bestGap) {
-                        $bestGap = $gap
-                        $leftSibling = $el
+            List<IUIAutomationElement> visible = new List<IUIAutomationElement>();
+            IUIAutomationElement leftSibling = null;
+            int bestGap = int.MaxValue;
+            IUIAutomationElement leftmost = null;
+            int leftmostX = int.MaxValue;
+
+            for (int i = 0; i < count; i++) {
+                IUIAutomationElement el = null;
+                arr.GetElement(i, out el);
+                if (el == null) continue;
+                int offscreen = 0;
+                try { el.get_CurrentIsOffscreen(out offscreen); } catch { }
+                if (offscreen != 0) continue;
+                RECT r;
+                try { el.get_CurrentBoundingRectangle(out r); } catch { continue; }
+                int w = r.right - r.left;
+                int h = r.bottom - r.top;
+                if (w < 40 || h < 40) continue;
+
+                int isSame = 0;
+                if (focused != null) {
+                    try { uia.CompareElements(el, focused, out isSame); } catch { }
+                }
+                visible.Add(el);
+
+                if (r.left < leftmostX) {
+                    leftmostX = r.left;
+                    leftmost = el;
+                }
+
+                if (isSame == 0 && hasFocusedRect) {
+                    bool vOverlap = (r.top < focusedRect.bottom - 20) && (r.bottom > focusedRect.top + 20);
+                    if (vOverlap && r.right <= focusedRect.left + 80) {
+                        int gap = Math.Abs(focusedRect.left - r.right);
+                        if (gap < bestGap) {
+                            bestGap = gap;
+                            leftSibling = el;
+                        }
                     }
                 }
-            } catch { continue }
+            }
+
+            IUIAutomationElement target = leftSibling;
+            if (target == null && visible.Count >= 2) {
+                target = leftmost;
+            }
+            if (target == null) {
+                diag = "controls=" + count + " visible=" + visible.Count + " no_target";
+                return "";
+            }
+
+            StringBuilder sb = new StringBuilder();
+            try {
+                string name;
+                target.get_CurrentName(out name);
+                if (!string.IsNullOrWhiteSpace(name)) sb.AppendLine(name);
+            } catch { }
+
+            object patObj = null;
+            target.GetCurrentPattern(10014, out patObj);
+            IUIAutomationTextPattern tp = patObj as IUIAutomationTextPattern;
+            int rangeCount = 0;
+            if (tp != null) {
+                IUIAutomationTextRangeArray ranges = null;
+                try { tp.GetVisibleRanges(out ranges); } catch { }
+                if (ranges != null) {
+                    ranges.get_Length(out rangeCount);
+                    for (int i = 0; i < rangeCount; i++) {
+                        IUIAutomationTextRange r = null;
+                        ranges.GetElement(i, out r);
+                        if (r != null) {
+                            string txt = null;
+                            try { r.GetText(16000, out txt); } catch { }
+                            if (!string.IsNullOrWhiteSpace(txt)) sb.AppendLine(txt);
+                        }
+                    }
+                }
+                if (sb.Length < 40) {
+                    IUIAutomationTextRange doc = null;
+                    try { tp.get_DocumentRange(out doc); } catch { }
+                    if (doc != null) {
+                        string txt = null;
+                        try { doc.GetText(16000, out txt); } catch { }
+                        if (!string.IsNullOrWhiteSpace(txt)) sb.AppendLine(txt);
+                    }
+                }
+            }
+
+            diag = "controls=" + count + " visible=" + visible.Count + " ranges=" + rangeCount + " textLen=" + sb.Length;
+            return sb.ToString();
+        } catch (Exception ex) {
+            diag = "err=" + ex.GetType().Name + ":" + ex.Message;
+            return "";
+        }
+    }
+}
+'@
+            Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction Stop
+        }
+        $txt = [QaWtUia3]::ReadLeftTermControlText([ref]$diagOut)
+        return [PSCustomObject]@{ Text = $txt; Diag = $diagOut }
+    } catch {
+        return [PSCustomObject]@{ Text = ""; Diag = "ps_err=$($_.Exception.Message)" }
+    }
+}
+
+function Match-WorkspacePathInText {
+    param(
+        [string]$Haystack,
+        [object[]]$SortedWorkspaces,
+        [string]$HomeNorm
+    )
+    if ([string]::IsNullOrWhiteSpace($Haystack)) { return @() }
+    $hits = New-Object System.Collections.Generic.List[string]
+    foreach ($entry in $SortedWorkspaces) {
+        $orig = [string]$entry.Value
+        $norm = [string]$entry.Key
+        $variants = New-Object System.Collections.Generic.List[string]
+        $variants.Add($orig)
+        $variants.Add($orig.Replace('\', '/'))
+        if ($HomeNorm -and $norm -eq $HomeNorm) {
+            $variants.Add("~")
+        } elseif ($HomeNorm -and $norm.StartsWith($HomeNorm + "\")) {
+            $rel = $orig.Substring($HomeNorm.Length)
+            $variants.Add("~" + $rel)
+            $variants.Add("~" + $rel.Replace('\', '/'))
         }
 
-        $target = if ($null -ne $leftSibling) { $leftSibling } else { $fallbackOther }
-        if ($null -eq $target) { return "" }
-
-        $chunks = New-Object System.Collections.Generic.List[string]
-        try {
-            $elName = [string]$target.Current.Name
-            if (-not [string]::IsNullOrWhiteSpace($elName)) { $chunks.Add($elName) }
-        } catch { }
-
-        $patObj = $null
-        if ($target.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$patObj)) {
-            $tp = [System.Windows.Automation.TextPattern]$patObj
-            $visRanges = $null
-            try { $visRanges = $tp.GetVisibleRanges() } catch { }
-            if ($null -ne $visRanges -and $visRanges.Length -gt 0) {
-                foreach ($r in $visRanges) {
-                    try {
-                        $t = $r.GetText(12000)
-                        if (-not [string]::IsNullOrWhiteSpace($t)) { $chunks.Add($t) }
-                    } catch { }
-                }
+        foreach ($v in $variants) {
+            $escaped = [regex]::Escape($v)
+            $pattern = if ($v -eq "~") {
+                '(?<![\\/\w.-])~(?![\\/\w.-])'
             } else {
-                try {
-                    $t = $tp.DocumentRange.GetText(12000)
-                    if (-not [string]::IsNullOrWhiteSpace($t)) { $chunks.Add($t) }
-                } catch { }
+                "(?i)(?<![\\/\w.-])$escaped(?![\\/\w.-])"
+            }
+            if ($Haystack -match $pattern) {
+                $hits.Add($norm)
+                break
             }
         }
-        return ($chunks -join "`n")
-    } catch {
-        return ""
     }
+    return @($hits.ToArray())
+}
+
+function Convert-ToCompactMatchText {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return "" }
+    $s = $Text
+    # Strip markdown links [label](url) -> label
+    $s = [regex]::Replace($s, '\[([^\]]+)\]\([^)]+\)', '$1')
+    # Strip markdown formatting & box-drawing / control chars, then remove all whitespace so split-pane line wraps never break matches
+    $s = $s -replace '[`*_#>|~]', ''
+    $s = [regex]::Replace($s, '[\s\p{C}\u2500-\u257F]+', '')
+    return $s.ToLowerInvariant()
+}
+
+function Get-CandidateRecentProbes {
+    param(
+        [string]$TranscriptFile,
+        [string]$Title,
+        [string]$LastSnippet
+    )
+    $probes = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object System.Collections.Generic.HashSet[string]
+
+    $addChunks = {
+        param([string]$RawText)
+        $compact = Convert-ToCompactMatchText -Text $RawText
+        if ($compact.Length -lt 10) { return }
+        $winLen = [Math]::Min(18, $compact.Length)
+        $positions = New-Object System.Collections.Generic.List[int]
+        $positions.Add(0)
+        if ($compact.Length -gt $winLen + 8) {
+            $positions.Add([Math]::Max(0, $compact.Length - $winLen))
+        }
+        if ($compact.Length -gt ($winLen * 2) + 12) {
+            $positions.Add([int](($compact.Length - $winLen) / 2))
+        }
+        foreach ($pos in $positions) {
+            $chunk = $compact.Substring($pos, $winLen)
+            if ($chunk.Length -ge 10 -and $seen.Add($chunk)) {
+                $probes.Add($chunk)
+            }
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($LastSnippet)) {
+        & $addChunks ($LastSnippet -replace '^(\[Choice\]|User:)\s*', '' -replace '\.\.\.$', '')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Title)) {
+        & $addChunks $Title
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($TranscriptFile) -and (Test-Path -LiteralPath $TranscriptFile)) {
+        try {
+            $lines = [System.IO.File]::ReadAllLines($TranscriptFile, [System.Text.Encoding]::UTF8)
+            $msgFound = 0
+            for ($i = $lines.Count - 1; $i -ge 0 -and $msgFound -lt 6; $i--) {
+                $l = $lines[$i]
+                if ($l -match '"type":"PLANNER_RESPONSE"') {
+                    try {
+                        $o = $l | ConvertFrom-Json
+                        $c = [string](Get-ObjProp $o "content")
+                        if (-not [string]::IsNullOrWhiteSpace($c)) {
+                            & $addChunks $c
+                            $msgFound++
+                            continue
+                        }
+                        $tcs = Get-ObjProp $o "tool_calls"
+                        if ($null -ne $tcs) {
+                            foreach ($tc in @($tcs)) {
+                                if ([string](Get-ObjProp $tc "name") -eq "ask_question") {
+                                    $qf = Format-AskQuestionCall -ToolCall $tc
+                                    if (-not [string]::IsNullOrWhiteSpace($qf)) {
+                                        & $addChunks $qf
+                                        $msgFound++
+                                    }
+                                }
+                            }
+                        }
+                    } catch { }
+                } elseif ($l -match '"type":"USER_INPUT"') {
+                    try {
+                        $o = $l | ConvertFrom-Json
+                        $c = [string](Get-ObjProp $o "content")
+                        if ($c -match '(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>') { $c = $Matches[1].Trim() }
+                        if (-not [string]::IsNullOrWhiteSpace($c) -and $c -notmatch '(?is)^/qa(\s|$)') {
+                            & $addChunks $c
+                            $msgFound++
+                        }
+                    } catch { }
+                }
+            }
+        } catch { }
+    }
+
+    return @($probes.ToArray())
 }
 
 function Resolve-WtLeftPaneWorkspace {
     param([object[]]$Candidates)
     if ($null -eq $Candidates -or $Candidates.Count -lt 2) { return $null }
 
-    $paneText = Get-WtLeftPaneVisibleText
-    if ([string]::IsNullOrWhiteSpace($paneText)) { return $null }
+    $uiaRes = Get-WtLeftPaneVisibleText
+    $paneText = [string]$uiaRes.Text
+    $uiaDiag = [string]$uiaRes.Diag
+
+    $writeDiag = {
+        param([string]$Tier, [string]$Matched)
+        if ($env:AGY_QA_DEBUG -ne "1") { return }
+        try {
+            $dDir = Join-Path $env:TEMP "agy-qa-fork"
+            if (-not (Test-Path -LiteralPath $dDir)) { New-Item -ItemType Directory -Path $dDir -Force | Out-Null }
+            $dFile = Join-Path $dDir "wt-uia-diag.txt"
+            $line = "$(Get-Date -Format 's') | $uiaDiag | tier=$Tier | matched=$Matched"
+            [System.IO.File]::WriteAllText($dFile, $line, (New-Object System.Text.UTF8Encoding($false)))
+        } catch { }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($paneText)) {
+        & $writeDiag "empty" ""
+        return $null
+    }
+
+    # Tier 0: Exact candidate ConversationId visible in left pane (e.g. /remote-control URL)
+    $compactPane = Convert-ToCompactMatchText -Text $paneText
+    $idWsHits = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($c in $Candidates) {
+        $cidCompact = ([string]$c.ConversationId).ToLowerInvariant()
+        if ($cidCompact.Length -ge 16 -and $compactPane.Contains($cidCompact)) {
+            $cWs = Normalize-WorkspacePath -PathStr ([string]$c.PrimaryWorkspace)
+            if ($cWs) { [void]$idWsHits.Add($cWs) }
+        }
+    }
+    if ($idWsHits.Count -eq 1) {
+        $onlyWs = @($idWsHits)[0]
+        & $writeDiag "tier0_conversation_id" $onlyWs
+        return $onlyWs
+    }
 
     $nonEmptyLines = @($paneText -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-    $topLines = if ($nonEmptyLines.Count -gt 0) { $nonEmptyLines[0..([Math]::Min(5, $nonEmptyLines.Count - 1))] } else { @() }
-    $botStart = [Math]::Max(0, $nonEmptyLines.Count - 10)
-    $botLines = if ($nonEmptyLines.Count -gt 0) { $nonEmptyLines[$botStart..($nonEmptyLines.Count - 1)] } else { @() }
-    $chromeText = (($topLines + $botLines) -join "`n")
+    $botStart = [Math]::Max(0, $nonEmptyLines.Count - 5)
+    $bottomBarText = if ($nonEmptyLines.Count -gt 0) { ($nonEmptyLines[$botStart..($nonEmptyLines.Count - 1)] -join "`n") } else { "" }
+    $topBarText = if ($nonEmptyLines.Count -gt 0) { ($nonEmptyLines[0..([Math]::Min(3, $nonEmptyLines.Count - 1))] -join "`n") } else { "" }
 
     # Collect unique candidate workspaces, sorted longest-first so deeper paths beat parent paths (e.g. ~/proj beats ~)
     $wsEntries = @{}
@@ -616,42 +980,22 @@ function Resolve-WtLeftPaneWorkspace {
             }
         }
     }
-    if ($wsEntries.Count -lt 2) { return $null }
+    if ($wsEntries.Count -lt 2) {
+        & $writeDiag "single_ws" ""
+        return $null
+    }
 
     $sortedWs = @($wsEntries.GetEnumerator() | Sort-Object { $_.Key.Length } -Descending)
     $homeNorm = Normalize-WorkspacePath -PathStr $env:USERPROFILE
 
-    # Tier 1: Match full path or ~-relative path (check agy status/header chrome first, then full visible text)
-    foreach ($haystack in @($chromeText, $paneText)) {
-        foreach ($entry in $sortedWs) {
-            $orig = [string]$entry.Value
-            $norm = [string]$entry.Key
-            $variants = New-Object System.Collections.Generic.List[string]
-            $variants.Add($orig)
-            $variants.Add($orig.Replace('\', '/'))
-            if ($homeNorm -and $norm -eq $homeNorm) {
-                $variants.Add("~")
-            } elseif ($homeNorm -and $norm.StartsWith($homeNorm + "\")) {
-                $rel = $orig.Substring($homeNorm.Length)
-                $variants.Add("~" + $rel)
-                $variants.Add("~" + $rel.Replace('\', '/'))
-            }
-
-            foreach ($v in $variants) {
-                $escaped = [regex]::Escape($v)
-                $pattern = if ($v -eq "~") {
-                    '(?<![\\/\w.-])~(?![\\/\w.-])'
-                } else {
-                    "(?i)(?<![\\/\w.-])$escaped(?![\\/\w.-])"
-                }
-                if ($haystack -match $pattern) {
-                    return $norm
-                }
-            }
-        }
+    # Tier 1A: Exact full or ~-relative path in agy bottom status bar (last 5 non-empty lines)
+    $botHits = @(Match-WorkspacePathInText -Haystack $bottomBarText -SortedWorkspaces $sortedWs -HomeNorm $homeNorm)
+    if ($botHits.Count -ge 1) {
+        & $writeDiag "tier1a_bottom_path" $botHits[0]
+        return $botHits[0]
     }
 
-    # Tier 2: Match unique leaf directory name in agy status/header chrome (e.g. "vexto" in bottom bar)
+    # Tier 1B: Unique leaf directory name in agy bottom status bar or top bar
     $leafCounts = @{}
     foreach ($entry in $sortedWs) {
         $leaf = Split-Path -Leaf ([string]$entry.Value)
@@ -660,40 +1004,66 @@ function Resolve-WtLeftPaneWorkspace {
             $leafCounts[$lk] = if ($leafCounts.ContainsKey($lk)) { $leafCounts[$lk] + 1 } else { 1 }
         }
     }
-    $leafHits = New-Object System.Collections.Generic.List[string]
-    foreach ($entry in $sortedWs) {
-        $leaf = Split-Path -Leaf ([string]$entry.Value)
-        if ([string]::IsNullOrWhiteSpace($leaf) -or $leaf.Length -lt 2) { continue }
-        if ($leafCounts[$leaf.ToLowerInvariant()] -ne 1) { continue }
-        $escLeaf = [regex]::Escape($leaf)
-        if ($chromeText -match "(?i)(?<![\\/\w.-])$escLeaf(?![\\/\w.-])") {
-            $leafHits.Add([string]$entry.Key)
+    foreach ($chromeSlice in @($bottomBarText, $topBarText)) {
+        $leafHits = New-Object System.Collections.Generic.List[string]
+        foreach ($entry in $sortedWs) {
+            $leaf = Split-Path -Leaf ([string]$entry.Value)
+            if ([string]::IsNullOrWhiteSpace($leaf) -or $leaf.Length -lt 2) { continue }
+            if ($leafCounts[$leaf.ToLowerInvariant()] -ne 1) { continue }
+            $escLeaf = [regex]::Escape($leaf)
+            if ($chromeSlice -match "(?i)(?<![\\/\w.-])$escLeaf(?![\\/\w.-])") {
+                $leafHits.Add([string]$entry.Key)
+            }
+        }
+        if ($leafHits.Count -eq 1) {
+            & $writeDiag "tier1b_chrome_leaf" $leafHits[0]
+            return $leafHits[0]
         }
     }
-    if ($leafHits.Count -eq 1) {
-        return $leafHits[0]
+
+    # Tier 1C: Exact full or ~-relative path in top bar
+    $topHits = @(Match-WorkspacePathInText -Haystack $topBarText -SortedWorkspaces $sortedWs -HomeNorm $homeNorm)
+    if ($topHits.Count -ge 1) {
+        & $writeDiag "tier1c_top_path" $topHits[0]
+        return $topHits[0]
     }
 
-    # Tier 3: Fallback - match distinctive conversation title/snippet in left pane text
-    $normPaneFlat = ($paneText -replace '\s+', ' ').ToLowerInvariant()
-    $snippetWsHits = New-Object System.Collections.Generic.HashSet[string]
+    # Tier 2: Markdown-stripped, wrap-insensitive matching of recent conversation turns in left pane text
+    $wsScores = @{}
+    $candDiag = New-Object System.Collections.Generic.List[string]
     foreach ($c in $Candidates) {
         $cWs = Normalize-WorkspacePath -PathStr ([string]$c.PrimaryWorkspace)
         if (-not $cWs) { continue }
-        foreach ($probeRaw in @([string]$c.Title, [string]$c.LastSnippet)) {
-            $probe = ($probeRaw -replace '^(\[Choice\]|User:)\s*', '' -replace '\.\.\.$', '' -replace '\s+', ' ').Trim()
-            if ($probe.Length -lt 14) { continue }
-            $needle = if ($probe.Length -gt 36) { $probe.Substring(0, 36) } else { $probe }
-            if ($normPaneFlat.Contains($needle.ToLowerInvariant())) {
-                [void]$snippetWsHits.Add($cWs)
-                break
+        $probes = @(Get-CandidateRecentProbes -TranscriptFile $c.TranscriptPath -Title $c.Title -LastSnippet $c.LastSnippet)
+        $score = 0
+        foreach ($p in $probes) {
+            if ($compactPane.Contains($p)) {
+                $score += $p.Length
             }
         }
+        $candDiag.Add("$($c.ConversationId.Substring(0,8))=$score")
+        if (-not $wsScores.ContainsKey($cWs) -or $score -gt $wsScores[$cWs]) {
+            $wsScores[$cWs] = $score
+        }
     }
-    if ($snippetWsHits.Count -eq 1) {
-        foreach ($hit in $snippetWsHits) { return $hit }
+    $rankedWs = @($wsScores.GetEnumerator() | Sort-Object -Property Value -Descending)
+    if ($rankedWs.Count -ge 1 -and [int]$rankedWs[0].Value -gt 0) {
+        $bestScore = [int]$rankedWs[0].Value
+        $secondScore = if ($rankedWs.Count -ge 2) { [int]$rankedWs[1].Value } else { 0 }
+        if ($bestScore -gt $secondScore) {
+            & $writeDiag "tier2_compact_turns" "$($rankedWs[0].Key) ($($candDiag -join ','))"
+            return [string]$rankedWs[0].Key
+        }
     }
 
+    # Tier 3: Unique full/~ path anywhere in left pane visible text (only if unambiguous)
+    $fullHits = @(Match-WorkspacePathInText -Haystack $paneText -SortedWorkspaces $sortedWs -HomeNorm $homeNorm)
+    if ($fullHits.Count -eq 1) {
+        & $writeDiag "tier3_full_unique_path" $fullHits[0]
+        return $fullHits[0]
+    }
+
+    & $writeDiag "no_match" "fullHits=$($fullHits.Count);scores=$($candDiag -join ',')"
     return $null
 }
 
