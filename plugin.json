@@ -1,7 +1,7 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "qa-fork",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Zero-AI instant side Q&A fork (/qa & Alt+Shift+Q) for Antigravity CLI across Windows (CMD, PowerShell, pwsh, Windows Terminal), macOS, and Linux. Ask unlimited clarifying questions about your active AI session, pending multiple-choice prompts, or running subagents without interrupting the main conversation.",
   "author": "juanchaopan",
   "homepage": "https://github.com/juanchaopan/qa-fork",
