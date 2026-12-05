@@ -134,7 +134,11 @@ AGY_BIN=$(command -v agy 2>/dev/null || printf 'agy')
 
 if [ "$INLINE_FROM_LATEST" = "1" ] && [ -z "$TRANSCRIPT_PATH" ] && [ -n "$LIB_RUNNER" ]; then
     QA_CANCELED="0"
-    LATEST_VARS=$(run_lib pick-main-sh "$APP_DATA_DIR" "$AGY_BIN" "$DRY_RUN" || true)
+    TARGET_FILTER_DIR="$WORK_DIR"
+    if [ -z "$TARGET_FILTER_DIR" ]; then
+        TARGET_FILTER_DIR=$(pwd)
+    fi
+    LATEST_VARS=$(run_lib pick-main-sh "$APP_DATA_DIR" "$AGY_BIN" "$DRY_RUN" "$TARGET_FILTER_DIR" || true)
     eval "$LATEST_VARS"
     if [ "$QA_CANCELED" = "1" ]; then
         exit 0

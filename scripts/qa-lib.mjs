@@ -3,6 +3,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 
 function parseQaArgs(rawInput) {
@@ -295,6 +296,93 @@ function formatRelAge(mtimeMs) {
   return `${Math.floor(sec / 86400)}d ago`;
 }
 
+function uriToLocalPath(uri) {
+  if (!uri) return "";
+  const raw = String(uri).trim();
+  if (!raw.startsWith("file://")) return raw;
+  try {
+    const u = new URL(raw);
+    let p = decodeURIComponent(u.pathname || "");
+    if (p.length >= 3 && p[0] === "/" && p[2] === ":") p = p.slice(1);
+    return p;
+  } catch {
+    return raw.replace(/^file:\/\/\/?/, "");
+  }
+}
+
+function normalizeWsPath(p) {
+  if (!p) return "";
+  let s = String(p).trim().replace(/\\/g, "/");
+  while (s.length > 1 && s.endsWith("/") && !(s.length === 3 && s[1] === ":")) {
+    s = s.slice(0, -1);
+  }
+  if (process.platform === "win32" || (s.length >= 2 && s[1] === ":")) {
+    s = s.toLowerCase();
+  }
+  return s;
+}
+
+function getWorkspaceMap(appDataDir, convIds) {
+  const res = new Map();
+  if (!appDataDir || !convIds || convIds.length === 0) return res;
+  const dbPath = path.join(appDataDir, "conversation_summaries.db");
+  if (!fs.existsSync(dbPath)) return res;
+
+  const validIds = convIds.filter((id) => /^[0-9a-fA-F-]+$/.test(id));
+  if (validIds.length === 0) return res;
+
+  try {
+    const sqlite = createRequire(import.meta.url)("node:sqlite");
+    const db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    const ph = validIds.map(() => "?").join(",");
+    const rows = db
+      .prepare(`SELECT conversation_id, workspace_uris FROM conversation_summaries WHERE conversation_id IN (${ph})`)
+      .all(...validIds);
+    db.close();
+    for (const r of rows) {
+      try {
+        const arr = JSON.parse(r.workspace_uris || "[]");
+        if (Array.isArray(arr)) {
+          const paths = arr.map(uriToLocalPath).filter(Boolean);
+          if (paths.length > 0) res.set(r.conversation_id, paths);
+        }
+      } catch {}
+    }
+    return res;
+  } catch {}
+
+  try {
+    const inList = validIds.map((id) => `'${id}'`).join(",");
+    const sql = `SELECT conversation_id, workspace_uris FROM conversation_summaries WHERE conversation_id IN (${inList});`;
+    const out = execFileSync("sqlite3", ["-readonly", "-separator", "\t", dbPath, sql], {
+      encoding: "utf8",
+      timeout: 3000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    for (const line of out.split(/\r?\n/)) {
+      const idx = line.indexOf("\t");
+      if (idx < 0) continue;
+      const cid = line.slice(0, idx).trim();
+      const rawUris = line.slice(idx + 1).trim();
+      try {
+        const arr = JSON.parse(rawUris || "[]");
+        if (Array.isArray(arr)) {
+          const paths = arr.map(uriToLocalPath).filter(Boolean);
+          if (paths.length > 0) res.set(cid, paths);
+        }
+      } catch {}
+    }
+  } catch {}
+
+  return res;
+}
+
+function filterCandidatesByWorkspace(cands, targetDir) {
+  const normTarget = normalizeWsPath(targetDir);
+  if (!normTarget) return [];
+  return cands.filter((c) => (c.normalizedWorkspaces || []).some((nw) => nw === normTarget));
+}
+
 function findMainCandidates(appDataDir, agyBin = "") {
   const brainDir = path.join(appDataDir, "brain");
   if (!fs.existsSync(brainDir)) return [];
@@ -340,8 +428,22 @@ function findMainCandidates(appDataDir, agyBin = "") {
       title,
       age: formatRelAge(c.mtime),
       snippet: prev.lastSnippet,
+      workspacePaths: [],
+      normalizedWorkspaces: [],
+      primaryWorkspace: "",
     });
-    if (mains.length >= 8) break;
+    if (mains.length >= 12) break;
+  }
+  if (mains.length > 0) {
+    const wsMap = getWorkspaceMap(appDataDir, mains.map((m) => m.conversationId));
+    for (const m of mains) {
+      const paths = wsMap.get(m.conversationId) || [];
+      if (paths.length > 0) {
+        m.workspacePaths = paths;
+        m.normalizedWorkspaces = paths.map(normalizeWsPath).filter(Boolean);
+        m.primaryWorkspace = paths[0];
+      }
+    }
   }
   const active = mains.filter((m) => m.status === "active");
   return active.length > 0 ? active : mains;
@@ -352,46 +454,83 @@ function findLatestMainConversation(appDataDir, agyBin = "") {
   return cands[0] || {};
 }
 
-function cmdPickMainSh(appDataDir, agyBin, noPrompt) {
-  const cands = findMainCandidates(appDataDir, agyBin);
-  if (cands.length === 0) {
+function cmdPickMainSh(appDataDir, agyBin, noPrompt, targetDir = "") {
+  const allCands = findMainCandidates(appDataDir, agyBin);
+  if (allCands.length === 0) {
     emitShVars({ ORIG_CONV_ID: "", ARTIFACT_DIR: "", TRANSCRIPT_PATH: "", QA_CANCELED: "0" });
     return;
   }
+  let cands = allCands;
+  let filteredWs = "";
+  if (allCands.length > 1 && targetDir) {
+    const wsMatches = filterCandidatesByWorkspace(allCands, targetDir);
+    if (wsMatches.length > 0) {
+      cands = wsMatches;
+      filteredWs = wsMatches[0].primaryWorkspace || targetDir;
+    }
+  }
+
   let chosen = cands[0];
   if (cands.length > 1 && !noPrompt) {
-    const show = cands.slice(0, 6);
-    process.stderr.write(`\nMultiple active main sessions detected (${show.length}). Choose one to fork (Enter = [1], q = cancel):\n\n`);
-    show.forEach((c, idx) => {
-      process.stderr.write(`  [${idx + 1}] (${c.age}) ${c.title}  [${c.conversationId.slice(0, 8)}]\n`);
-      if (c.snippet) process.stderr.write(`      Latest: ${c.snippet}\n`);
-    });
-    process.stderr.write(`\nSelect [1-${show.length}] (default 1): `);
-    let choice = "";
-    try {
-      const fd = fs.openSync("/dev/tty", "r");
-      const b = Buffer.alloc(64);
-      const n = fs.readSync(fd, b, 0, 64, null);
-      fs.closeSync(fd);
-      choice = b.subarray(0, n).toString("utf8").trim();
-    } catch {
+    let current = cands;
+    let showingFiltered = Boolean(filteredWs) && allCands.length > cands.length;
+    while (true) {
+      const show = current.slice(0, 6);
+      if (showingFiltered) {
+        process.stderr.write(
+          `\nMultiple active sessions in ${filteredWs} (${show.length}). Choose one (Enter = [1], a = all paths, q = cancel):\n\n`
+        );
+      } else {
+        process.stderr.write(
+          `\nMultiple active main sessions detected (${show.length}). Choose one to fork (Enter = [1], q = cancel):\n\n`
+        );
+      }
+      show.forEach((c, idx) => {
+        process.stderr.write(`  [${idx + 1}] (${c.age}) ${c.title}  [${c.conversationId.slice(0, 8)}]\n`);
+        if (c.primaryWorkspace) process.stderr.write(`      Path:   ${c.primaryWorkspace}\n`);
+        if (c.snippet) process.stderr.write(`      Latest: ${c.snippet}\n`);
+      });
+      process.stderr.write(
+        showingFiltered
+          ? `\nSelect [1-${show.length}], a=all, q=cancel (default 1): `
+          : `\nSelect [1-${show.length}] (default 1): `
+      );
+      let choice = "";
       try {
-        choice = fs.readFileSync(0, "utf8").split(/\r?\n/)[0].trim();
-      } catch {}
+        const fd = fs.openSync("/dev/tty", "r");
+        const b = Buffer.alloc(64);
+        const n = fs.readSync(fd, b, 0, 64, null);
+        fs.closeSync(fd);
+        choice = b.subarray(0, n).toString("utf8").trim();
+      } catch {
+        try {
+          choice = fs.readFileSync(0, "utf8").split(/\r?\n/)[0].trim();
+        } catch {}
+      }
+      if (choice.toLowerCase() === "q") {
+        emitShVars({ QA_CANCELED: "1" });
+        return;
+      }
+      if (showingFiltered && choice.toLowerCase() === "a") {
+        current = allCands;
+        showingFiltered = false;
+        continue;
+      }
+      const num = Number.parseInt(choice, 10);
+      chosen = !Number.isNaN(num) && num >= 1 && num <= show.length ? show[num - 1] : show[0];
+      break;
     }
-    if (choice.toLowerCase() === "q") {
-      emitShVars({ QA_CANCELED: "1" });
-      return;
-    }
-    const num = Number.parseInt(choice, 10);
-    if (!Number.isNaN(num) && num >= 1 && num <= show.length) chosen = show[num - 1];
   }
-  emitShVars({
+  const outVars = {
     QA_CANCELED: "0",
     ORIG_CONV_ID: chosen.conversationId,
     ARTIFACT_DIR: chosen.artifactDir,
     TRANSCRIPT_PATH: chosen.transcriptPath,
-  });
+  };
+  if (chosen.primaryWorkspace && fs.existsSync(chosen.primaryWorkspace)) {
+    outVars.WORK_DIR = chosen.primaryWorkspace;
+  }
+  emitShVars(outVars);
 }
 
 function cmdSessionStart() {
@@ -551,7 +690,12 @@ if (cmd === "session-start") {
     TRANSCRIPT_PATH: res.transcriptPath || "",
   });
 } else if (cmd === "pick-main-sh") {
-  cmdPickMainSh(process.argv[3] || "", process.argv[4] || "", (process.argv[5] || "0") === "1");
+  cmdPickMainSh(
+    process.argv[3] || "",
+    process.argv[4] || "",
+    (process.argv[5] || "0") === "1",
+    process.argv[6] || ""
+  );
 } else if (cmd === "terminate-json") {
   const message = process.argv[3] || "";
   console.log(

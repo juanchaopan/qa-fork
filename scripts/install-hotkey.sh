@@ -70,9 +70,9 @@ cat <<EOF
 
 Other terminals (unified Alt+Shift+Q / macOS Option+Shift+Q zero-trace hotkey):
 - WezTerm (~/.wezterm.lua):
-  { key = 'Q', mods = 'ALT|SHIFT', action = wezterm.action.SplitHorizontal { args = { 'sh', '$FORK_SCRIPT', '--inline-from-latest' } } }
+  { key = 'Q', mods = 'ALT|SHIFT', action = wezterm.action.SplitHorizontal { domain = 'CurrentPaneDomain', args = { 'sh', '$FORK_SCRIPT', '--inline-from-latest' } } }
 - Kitty (~/.config/kitty/kitty.conf):
-  map alt+shift+q launch --type=window sh "$FORK_SCRIPT" --inline-from-latest
+  map alt+shift+q launch --type=window --cwd=current sh "$FORK_SCRIPT" --inline-from-latest
 - Ghostty (~/.config/ghostty/config):
   keybind = alt+shift+q=new_split:right
 - macOS iTerm2 (Settings -> Keys -> Key Bindings -> + -> Option+Shift+Q -> Split Vertically with Default Profile / Run Command):

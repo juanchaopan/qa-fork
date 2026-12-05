@@ -325,6 +325,74 @@ def format_rel_age(mtime: float) -> str:
     return f"{sec // 86400}d ago"
 
 
+def uri_to_local_path(uri: str) -> str:
+    if not uri:
+        return ""
+    raw = str(uri).strip()
+    if not raw.startswith("file://"):
+        return raw
+    from urllib.parse import unquote, urlparse
+    parsed = urlparse(raw)
+    p = unquote(parsed.path or "")
+    # Windows file:///C:/... arrives as /C:/...
+    if len(p) >= 3 and p[0] == "/" and p[2] == ":":
+        p = p[1:]
+    return p
+
+
+def normalize_ws_path(p: str) -> str:
+    if not p:
+        return ""
+    s = str(p).strip().replace("\\", "/")
+    while len(s) > 1 and s.endswith("/") and not (len(s) == 3 and s[1] == ":"):
+        s = s[:-1]
+    if os.name == "nt" or (len(s) >= 2 and s[1] == ":"):
+        s = s.lower()
+    return s
+
+
+def get_workspace_map(app_data_dir: str, conv_ids: list) -> dict:
+    res = {}
+    if not app_data_dir or not conv_ids:
+        return res
+    db_path = Path(app_data_dir) / "conversation_summaries.db"
+    if not db_path.is_file():
+        return res
+    try:
+        import sqlite3
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        cur = con.cursor()
+        q = (
+            "SELECT conversation_id, workspace_uris FROM conversation_summaries "
+            "WHERE conversation_id IN (" + ",".join("?" for _ in conv_ids) + ")"
+        )
+        for cid, raw_uris in cur.execute(q, conv_ids):
+            try:
+                arr = json.loads(raw_uris or "[]")
+                if isinstance(arr, list):
+                    paths = [uri_to_local_path(u) for u in arr if u]
+                    paths = [p for p in paths if p]
+                    if paths:
+                        res[cid] = paths
+            except Exception:
+                pass
+        con.close()
+    except Exception:
+        pass
+    return res
+
+
+def filter_candidates_by_workspace(cands: list, target_dir: str) -> list:
+    norm_target = normalize_ws_path(target_dir)
+    if not norm_target:
+        return []
+    matched = []
+    for c in cands:
+        if any(nw == norm_target for nw in c.get("normalizedWorkspaces") or []):
+            matched.append(c)
+    return matched
+
+
 def find_main_candidates(app_data_dir: str, agy_bin: str = ""):
     brain_dir = Path(app_data_dir) / "brain"
     if not brain_dir.is_dir():
@@ -367,9 +435,20 @@ def find_main_candidates(app_data_dir: str, agy_bin: str = ""):
             "title": title,
             "age": format_rel_age(mtime),
             "snippet": last_snippet,
+            "workspacePaths": [],
+            "normalizedWorkspaces": [],
+            "primaryWorkspace": "",
         })
-        if len(mains) >= 8:
+        if len(mains) >= 12:
             break
+    if mains:
+        ws_map = get_workspace_map(app_data_dir, [m["conversationId"] for m in mains])
+        for m in mains:
+            paths = ws_map.get(m["conversationId"], [])
+            if paths:
+                m["workspacePaths"] = paths
+                m["normalizedWorkspaces"] = [normalize_ws_path(p) for p in paths if normalize_ws_path(p)]
+                m["primaryWorkspace"] = paths[0]
     active = [c for c in mains if c["status"] == "active"]
     return active if active else mains
 
@@ -379,41 +458,76 @@ def find_latest_main_conversation(app_data_dir: str, agy_bin: str = ""):
     return cands[0] if cands else None
 
 
-def cmd_pick_main_sh(app_data_dir: str, agy_bin: str, no_prompt: bool):
-    cands = find_main_candidates(app_data_dir, agy_bin)
-    if not cands:
+def cmd_pick_main_sh(app_data_dir: str, agy_bin: str, no_prompt: bool, target_dir: str = ""):
+    all_cands = find_main_candidates(app_data_dir, agy_bin)
+    if not all_cands:
         emit_sh_vars({"ORIG_CONV_ID": "", "ARTIFACT_DIR": "", "TRANSCRIPT_PATH": "", "QA_CANCELED": "0"})
         return
+
+    cands = all_cands
+    filtered_ws = ""
+    if len(all_cands) > 1 and target_dir:
+        ws_matches = filter_candidates_by_workspace(all_cands, target_dir)
+        if ws_matches:
+            cands = ws_matches
+            filtered_ws = ws_matches[0].get("primaryWorkspace") or target_dir
+
     chosen = cands[0]
     if len(cands) > 1 and not no_prompt:
-        show = cands[:6]
-        sys.stderr.write(f"\nMultiple active main sessions detected ({len(show)}). Choose one to fork (Enter = [1], q = cancel):\n\n")
-        for idx, c in enumerate(show, 1):
-            sys.stderr.write(f"  [{idx}] ({c['age']}) {c['title']}  [{c['conversationId'][:8]}]\n")
-            if c.get("snippet"):
-                sys.stderr.write(f"      Latest: {c['snippet']}\n")
-        sys.stderr.write(f"\nSelect [1-{len(show)}] (default 1): ")
-        sys.stderr.flush()
-        choice = ""
-        try:
-            with open("/dev/tty", "r", encoding="utf-8", errors="replace") as tty:
-                choice = tty.readline().strip()
-        except OSError:
+        current = cands
+        showing_filtered = bool(filtered_ws) and len(all_cands) > len(cands)
+        while True:
+            show = current[:6]
+            if showing_filtered:
+                sys.stderr.write(
+                    f"\nMultiple active sessions in {filtered_ws} ({len(show)}). "
+                    "Choose one (Enter = [1], a = all paths, q = cancel):\n\n"
+                )
+            else:
+                sys.stderr.write(
+                    f"\nMultiple active main sessions detected ({len(show)}). "
+                    "Choose one to fork (Enter = [1], q = cancel):\n\n"
+                )
+            for idx, c in enumerate(show, 1):
+                sys.stderr.write(f"  [{idx}] ({c['age']}) {c['title']}  [{c['conversationId'][:8]}]\n")
+                if c.get("primaryWorkspace"):
+                    sys.stderr.write(f"      Path:   {c['primaryWorkspace']}\n")
+                if c.get("snippet"):
+                    sys.stderr.write(f"      Latest: {c['snippet']}\n")
+            prompt_lbl = f"\nSelect [1-{len(show)}], a=all, q=cancel (default 1): " if showing_filtered else f"\nSelect [1-{len(show)}] (default 1): "
+            sys.stderr.write(prompt_lbl)
+            sys.stderr.flush()
+            choice = ""
             try:
-                choice = sys.stdin.readline().strip()
-            except Exception:
-                choice = ""
-        if choice.lower() == "q":
-            emit_sh_vars({"QA_CANCELED": "1"})
-            return
-        if choice.isdigit() and 1 <= int(choice) <= len(show):
-            chosen = show[int(choice) - 1]
-    emit_sh_vars({
+                with open("/dev/tty", "r", encoding="utf-8", errors="replace") as tty:
+                    choice = tty.readline().strip()
+            except OSError:
+                try:
+                    choice = sys.stdin.readline().strip()
+                except Exception:
+                    choice = ""
+            if choice.lower() == "q":
+                emit_sh_vars({"QA_CANCELED": "1"})
+                return
+            if showing_filtered and choice.lower() == "a":
+                current = all_cands
+                showing_filtered = False
+                continue
+            if choice.isdigit() and 1 <= int(choice) <= len(show):
+                chosen = show[int(choice) - 1]
+            else:
+                chosen = show[0]
+            break
+
+    out_vars = {
         "QA_CANCELED": "0",
         "ORIG_CONV_ID": chosen["conversationId"],
         "ARTIFACT_DIR": chosen["artifactDir"],
         "TRANSCRIPT_PATH": chosen["transcriptPath"],
-    })
+    }
+    if chosen.get("primaryWorkspace") and os.path.isdir(chosen["primaryWorkspace"]):
+        out_vars["WORK_DIR"] = chosen["primaryWorkspace"]
+    emit_sh_vars(out_vars)
 
 
 def cmd_session_start():
@@ -604,6 +718,7 @@ def main():
             sys.argv[2] if len(sys.argv) > 2 else "",
             sys.argv[3] if len(sys.argv) > 3 else "",
             (sys.argv[4] if len(sys.argv) > 4 else "0") == "1",
+            sys.argv[5] if len(sys.argv) > 5 else "",
         )
     elif cmd == "terminate-json":
         cmd_terminate_json(sys.argv[2] if len(sys.argv) > 2 else "")

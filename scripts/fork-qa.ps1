@@ -24,6 +24,8 @@ param(
 
     [switch]$InlineFromLatest,
 
+    [switch]$FromWtHotkey,
+
     [switch]$DryRun
 )
 
@@ -357,6 +359,366 @@ function Format-RelativeAge {
     return "$([int]$span.TotalDays)d ago"
 }
 
+function Convert-FileUriToLocalPath {
+    param([string]$UriText)
+    if ([string]::IsNullOrWhiteSpace($UriText)) { return "" }
+    $raw = $UriText.Trim()
+    if ($raw -notmatch '^file://') { return $raw }
+    try {
+        $u = New-Object System.Uri($raw)
+        if (-not [string]::IsNullOrWhiteSpace($u.LocalPath)) {
+            return $u.LocalPath
+        }
+    } catch { }
+    $p = $raw -replace '^file:///', '' -replace '^file://', ''
+    try { $p = [System.Uri]::UnescapeDataString($p) } catch { }
+    $p = $p -replace '/', '\'
+    return $p
+}
+
+function Normalize-WorkspacePath {
+    param([string]$PathStr)
+    if ([string]::IsNullOrWhiteSpace($PathStr)) { return "" }
+    $p = $PathStr.Trim().Replace('/', '\')
+    while ($p.Length -gt 3 -and $p.EndsWith('\')) {
+        $p = $p.Substring(0, $p.Length - 1)
+    }
+    return $p.ToLowerInvariant()
+}
+
+function Get-ConversationWorkspaceMap {
+    param(
+        [string]$AppDataRoot,
+        [string[]]$ConversationIds
+    )
+    $map = @{}
+    if ([string]::IsNullOrWhiteSpace($AppDataRoot) -or $null -eq $ConversationIds -or $ConversationIds.Count -eq 0) {
+        return $map
+    }
+    $dbPath = Join-Path $AppDataRoot "conversation_summaries.db"
+    if (-not (Test-Path -LiteralPath $dbPath)) {
+        return $map
+    }
+
+    $idList = @($ConversationIds | Where-Object { $_ -match '^[0-9a-fA-F-]+$' } | Select-Object -Unique)
+    if ($idList.Count -eq 0) { return $map }
+
+    $prevDbEnv = $env:AGY_QA_DB_PATH
+    $prevIdsEnv = $env:AGY_QA_DB_IDS
+    $rawJson = ""
+    try {
+        $env:AGY_QA_DB_PATH = $dbPath
+        $env:AGY_QA_DB_IDS = ($idList -join ",")
+
+        # 1) Try node built-in node:sqlite (Node 22.5+)
+        $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        if ($nodeCmd -and [string]::IsNullOrWhiteSpace($rawJson)) {
+            $nodeScript = @'
+const { DatabaseSync } = require('node:sqlite');
+const dbPath = process.env.AGY_QA_DB_PATH;
+const ids = (process.env.AGY_QA_DB_IDS || '').split(',').filter(Boolean);
+if (!dbPath || ids.length === 0) { console.log('{}'); process.exit(0); }
+const db = new DatabaseSync(dbPath, { readOnly: true });
+const placeholders = ids.map(() => '?').join(',');
+const rows = db.prepare(`SELECT conversation_id, workspace_uris FROM conversation_summaries WHERE conversation_id IN (${placeholders})`).all(...ids);
+db.close();
+const out = {};
+for (const r of rows) {
+  try {
+    const arr = JSON.parse(r.workspace_uris || '[]');
+    if (Array.isArray(arr) && arr.length > 0) out[r.conversation_id] = arr;
+  } catch {}
+}
+console.log(JSON.stringify(out));
+'@
+            try {
+                $out = (& $nodeCmd.Source -e $nodeScript 2>$null) -join "`n"
+                if ($LASTEXITCODE -eq 0 -and $out.Trim().StartsWith("{")) {
+                    $rawJson = $out.Trim()
+                }
+            } catch { }
+        }
+
+        # 2) Fallback: Python stdlib sqlite3 (skip Windows Store stub)
+        if ([string]::IsNullOrWhiteSpace($rawJson)) {
+            $pyExe = $null
+            foreach ($pyName in @("python", "python3")) {
+                $c = Get-Command $pyName -ErrorAction SilentlyContinue
+                if ($c -and $c.Source -notmatch 'WindowsApps') {
+                    $pyExe = $c.Source
+                    break
+                }
+            }
+            if ($pyExe) {
+                $pyScript = @'
+import json, os, sqlite3
+db_path = os.environ.get("AGY_QA_DB_PATH", "")
+ids = [x for x in os.environ.get("AGY_QA_DB_IDS", "").split(",") if x]
+if not db_path or not ids:
+    print("{}")
+    raise SystemExit(0)
+con = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True)
+cur = con.cursor()
+q = "SELECT conversation_id, workspace_uris FROM conversation_summaries WHERE conversation_id IN (" + ",".join("?" for _ in ids) + ")"
+out = {}
+for cid, uris in cur.execute(q, ids):
+    try:
+        arr = json.loads(uris or "[]")
+        if isinstance(arr, list) and arr:
+            out[cid] = arr
+    except Exception:
+        pass
+con.close()
+print(json.dumps(out))
+'@
+                try {
+                    $out = (& $pyExe -c $pyScript 2>$null) -join "`n"
+                    if ($LASTEXITCODE -eq 0 -and $out.Trim().StartsWith("{")) {
+                        $rawJson = $out.Trim()
+                    }
+                } catch { }
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($rawJson)) {
+            $parsed = $rawJson | ConvertFrom-Json
+            foreach ($prop in $parsed.PSObject.Properties) {
+                $localPaths = New-Object System.Collections.Generic.List[string]
+                foreach ($u in @($prop.Value)) {
+                    $lp = Convert-FileUriToLocalPath -UriText ([string]$u)
+                    if (-not [string]::IsNullOrWhiteSpace($lp)) {
+                        $localPaths.Add($lp)
+                    }
+                }
+                if ($localPaths.Count -gt 0) {
+                    $map[$prop.Name] = @($localPaths.ToArray())
+                }
+            }
+        }
+    } catch { } finally {
+        if ($null -eq $prevDbEnv) { Remove-Item Env:AGY_QA_DB_PATH -ErrorAction SilentlyContinue } else { $env:AGY_QA_DB_PATH = $prevDbEnv }
+        if ($null -eq $prevIdsEnv) { Remove-Item Env:AGY_QA_DB_IDS -ErrorAction SilentlyContinue } else { $env:AGY_QA_DB_IDS = $prevIdsEnv }
+    }
+
+    return $map
+}
+
+function Get-WtLeftPaneVisibleText {
+    try {
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop
+        $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+        if ($null -eq $focused) { return "" }
+
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        $root = [System.Windows.Automation.AutomationElement]::RootElement
+        $cur = $focused
+        $win = $null
+        for ($depth = 0; $depth -lt 25 -and $null -ne $cur; $depth++) {
+            if ($cur.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window) {
+                $win = $cur
+                break
+            }
+            $parent = $walker.GetParent($cur)
+            if ($null -eq $parent -or [System.Windows.Automation.Automation]::Compare($parent, $root)) {
+                $win = $cur
+                break
+            }
+            $cur = $parent
+        }
+        if ($null -eq $win) { return "" }
+
+        $cond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ClassNameProperty,
+            "TermControl"
+        )
+        $controls = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        if ($null -eq $controls -or $controls.Count -lt 2) { return "" }
+
+        $focusedRect = $focused.Current.BoundingRectangle
+        $leftSibling = $null
+        $bestGap = [double]::PositiveInfinity
+        $fallbackOther = $null
+
+        for ($i = 0; $i -lt $controls.Count; $i++) {
+            $el = $controls.Item($i)
+            try {
+                if ($el.Current.IsOffscreen) { continue }
+                if ([System.Windows.Automation.Automation]::Compare($el, $focused)) { continue }
+                $rect = $el.Current.BoundingRectangle
+                if ($rect.Width -lt 40 -or $rect.Height -lt 40) { continue }
+                if ($null -eq $fallbackOther) { $fallbackOther = $el }
+
+                $verticalOverlap = ($rect.Top -lt ($focusedRect.Bottom - 20)) -and ($rect.Bottom -gt ($focusedRect.Top + 20))
+                if ($verticalOverlap -and $rect.Right -le ($focusedRect.Left + 60)) {
+                    $gap = [Math]::Abs($focusedRect.Left - $rect.Right)
+                    if ($gap -lt $bestGap) {
+                        $bestGap = $gap
+                        $leftSibling = $el
+                    }
+                }
+            } catch { continue }
+        }
+
+        $target = if ($null -ne $leftSibling) { $leftSibling } else { $fallbackOther }
+        if ($null -eq $target) { return "" }
+
+        $chunks = New-Object System.Collections.Generic.List[string]
+        try {
+            $elName = [string]$target.Current.Name
+            if (-not [string]::IsNullOrWhiteSpace($elName)) { $chunks.Add($elName) }
+        } catch { }
+
+        $patObj = $null
+        if ($target.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$patObj)) {
+            $tp = [System.Windows.Automation.TextPattern]$patObj
+            $visRanges = $null
+            try { $visRanges = $tp.GetVisibleRanges() } catch { }
+            if ($null -ne $visRanges -and $visRanges.Length -gt 0) {
+                foreach ($r in $visRanges) {
+                    try {
+                        $t = $r.GetText(12000)
+                        if (-not [string]::IsNullOrWhiteSpace($t)) { $chunks.Add($t) }
+                    } catch { }
+                }
+            } else {
+                try {
+                    $t = $tp.DocumentRange.GetText(12000)
+                    if (-not [string]::IsNullOrWhiteSpace($t)) { $chunks.Add($t) }
+                } catch { }
+            }
+        }
+        return ($chunks -join "`n")
+    } catch {
+        return ""
+    }
+}
+
+function Resolve-WtLeftPaneWorkspace {
+    param([object[]]$Candidates)
+    if ($null -eq $Candidates -or $Candidates.Count -lt 2) { return $null }
+
+    $paneText = Get-WtLeftPaneVisibleText
+    if ([string]::IsNullOrWhiteSpace($paneText)) { return $null }
+
+    $nonEmptyLines = @($paneText -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $topLines = if ($nonEmptyLines.Count -gt 0) { $nonEmptyLines[0..([Math]::Min(5, $nonEmptyLines.Count - 1))] } else { @() }
+    $botStart = [Math]::Max(0, $nonEmptyLines.Count - 10)
+    $botLines = if ($nonEmptyLines.Count -gt 0) { $nonEmptyLines[$botStart..($nonEmptyLines.Count - 1)] } else { @() }
+    $chromeText = (($topLines + $botLines) -join "`n")
+
+    # Collect unique candidate workspaces, sorted longest-first so deeper paths beat parent paths (e.g. ~/proj beats ~)
+    $wsEntries = @{}
+    foreach ($c in $Candidates) {
+        foreach ($wp in @($c.WorkspacePaths)) {
+            $norm = Normalize-WorkspacePath -PathStr $wp
+            if ($norm -and -not $wsEntries.ContainsKey($norm)) {
+                $wsEntries[$norm] = $wp
+            }
+        }
+    }
+    if ($wsEntries.Count -lt 2) { return $null }
+
+    $sortedWs = @($wsEntries.GetEnumerator() | Sort-Object { $_.Key.Length } -Descending)
+    $homeNorm = Normalize-WorkspacePath -PathStr $env:USERPROFILE
+
+    # Tier 1: Match full path or ~-relative path (check agy status/header chrome first, then full visible text)
+    foreach ($haystack in @($chromeText, $paneText)) {
+        foreach ($entry in $sortedWs) {
+            $orig = [string]$entry.Value
+            $norm = [string]$entry.Key
+            $variants = New-Object System.Collections.Generic.List[string]
+            $variants.Add($orig)
+            $variants.Add($orig.Replace('\', '/'))
+            if ($homeNorm -and $norm -eq $homeNorm) {
+                $variants.Add("~")
+            } elseif ($homeNorm -and $norm.StartsWith($homeNorm + "\")) {
+                $rel = $orig.Substring($homeNorm.Length)
+                $variants.Add("~" + $rel)
+                $variants.Add("~" + $rel.Replace('\', '/'))
+            }
+
+            foreach ($v in $variants) {
+                $escaped = [regex]::Escape($v)
+                $pattern = if ($v -eq "~") {
+                    '(?<![\\/\w.-])~(?![\\/\w.-])'
+                } else {
+                    "(?i)(?<![\\/\w.-])$escaped(?![\\/\w.-])"
+                }
+                if ($haystack -match $pattern) {
+                    return $norm
+                }
+            }
+        }
+    }
+
+    # Tier 2: Match unique leaf directory name in agy status/header chrome (e.g. "vexto" in bottom bar)
+    $leafCounts = @{}
+    foreach ($entry in $sortedWs) {
+        $leaf = Split-Path -Leaf ([string]$entry.Value)
+        if (-not [string]::IsNullOrWhiteSpace($leaf)) {
+            $lk = $leaf.ToLowerInvariant()
+            $leafCounts[$lk] = if ($leafCounts.ContainsKey($lk)) { $leafCounts[$lk] + 1 } else { 1 }
+        }
+    }
+    $leafHits = New-Object System.Collections.Generic.List[string]
+    foreach ($entry in $sortedWs) {
+        $leaf = Split-Path -Leaf ([string]$entry.Value)
+        if ([string]::IsNullOrWhiteSpace($leaf) -or $leaf.Length -lt 2) { continue }
+        if ($leafCounts[$leaf.ToLowerInvariant()] -ne 1) { continue }
+        $escLeaf = [regex]::Escape($leaf)
+        if ($chromeText -match "(?i)(?<![\\/\w.-])$escLeaf(?![\\/\w.-])") {
+            $leafHits.Add([string]$entry.Key)
+        }
+    }
+    if ($leafHits.Count -eq 1) {
+        return $leafHits[0]
+    }
+
+    # Tier 3: Fallback - match distinctive conversation title/snippet in left pane text
+    $normPaneFlat = ($paneText -replace '\s+', ' ').ToLowerInvariant()
+    $snippetWsHits = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($c in $Candidates) {
+        $cWs = Normalize-WorkspacePath -PathStr ([string]$c.PrimaryWorkspace)
+        if (-not $cWs) { continue }
+        foreach ($probeRaw in @([string]$c.Title, [string]$c.LastSnippet)) {
+            $probe = ($probeRaw -replace '^(\[Choice\]|User:)\s*', '' -replace '\.\.\.$', '' -replace '\s+', ' ').Trim()
+            if ($probe.Length -lt 14) { continue }
+            $needle = if ($probe.Length -gt 36) { $probe.Substring(0, 36) } else { $probe }
+            if ($normPaneFlat.Contains($needle.ToLowerInvariant())) {
+                [void]$snippetWsHits.Add($cWs)
+                break
+            }
+        }
+    }
+    if ($snippetWsHits.Count -eq 1) {
+        foreach ($hit in $snippetWsHits) { return $hit }
+    }
+
+    return $null
+}
+
+function Filter-CandidatesByWorkspace {
+    param(
+        [object[]]$Candidates,
+        [string]$TargetDir
+    )
+    if ($null -eq $Candidates -or $Candidates.Count -eq 0 -or [string]::IsNullOrWhiteSpace($TargetDir)) {
+        return @()
+    }
+    $normTarget = Normalize-WorkspacePath -PathStr $TargetDir
+    if ([string]::IsNullOrWhiteSpace($normTarget)) { return @() }
+    $matched = New-Object System.Collections.Generic.List[object]
+    foreach ($c in $Candidates) {
+        foreach ($nw in @($c.NormalizedWorkspaces)) {
+            if ($nw -eq $normTarget) {
+                $matched.Add($c)
+                break
+            }
+        }
+    }
+    return @($matched.ToArray())
+}
+
 function Find-MainConversationCandidates {
     param(
         [string]$AppDataRoot,
@@ -420,16 +782,31 @@ function Find-MainConversationCandidates {
             }
 
             $mainList.Add([PSCustomObject]@{
-                ConversationId = $c.ConversationId
-                ArtifactDir    = $c.ArtifactDir
-                TranscriptPath = $c.TranscriptPath
-                LastWriteUtc   = $c.LastWriteUtc
-                Status         = $status
-                Title          = $title
-                LastSnippet    = $prev.LastSnippet
+                ConversationId       = $c.ConversationId
+                ArtifactDir          = $c.ArtifactDir
+                TranscriptPath       = $c.TranscriptPath
+                LastWriteUtc         = $c.LastWriteUtc
+                Status               = $status
+                Title                = $title
+                LastSnippet          = $prev.LastSnippet
+                WorkspacePaths       = @()
+                NormalizedWorkspaces = @()
+                PrimaryWorkspace     = ""
             })
-            if ($mainList.Count -ge 8) { break }
+            if ($mainList.Count -ge 12) { break }
         } catch { continue }
+    }
+
+    if ($mainList.Count -gt 0) {
+        $wsMap = Get-ConversationWorkspaceMap -AppDataRoot $AppDataRoot -ConversationIds @($mainList | ForEach-Object { $_.ConversationId })
+        foreach ($m in $mainList) {
+            if ($wsMap.ContainsKey($m.ConversationId)) {
+                $paths = @($wsMap[$m.ConversationId])
+                $m.WorkspacePaths = $paths
+                $m.NormalizedWorkspaces = @($paths | ForEach-Object { Normalize-WorkspacePath -PathStr $_ } | Where-Object { $_ })
+                if ($paths.Count -gt 0) { $m.PrimaryWorkspace = $paths[0] }
+            }
+        }
     }
 
     # Prefer currently active main conversations when any exist
@@ -443,35 +820,55 @@ function Find-MainConversationCandidates {
 function Select-MainConversationInteractive {
     param(
         [object[]]$Candidates,
+        [object[]]$AllCandidates = @(),
+        [string]$FilteredWorkspace = "",
         [switch]$NoPrompt
     )
     if ($null -eq $Candidates -or $Candidates.Count -eq 0) { return $null }
     if ($Candidates.Count -eq 1 -or $NoPrompt) { return $Candidates[0] }
 
-    $maxShow = [Math]::Min($Candidates.Count, 6)
-    Write-Host ""
-    Write-Host "Multiple active main sessions detected ($maxShow). Choose one to fork (Enter = [1], q = cancel):" -ForegroundColor Cyan
-    Write-Host ""
-    for ($i = 0; $i -lt $maxShow; $i++) {
-        $c = $Candidates[$i]
-        $age = Format-RelativeAge -UtcTime $c.LastWriteUtc
-        $shortId = $c.ConversationId.Substring(0, 8)
-        Write-Host ("  [{0}] ({1}) {2}  [{3}]" -f ($i + 1), $age, $c.Title, $shortId) -ForegroundColor White
-        if (-not [string]::IsNullOrWhiteSpace($c.LastSnippet)) {
-            Write-Host ("      Latest: {0}" -f $c.LastSnippet) -ForegroundColor DarkGray
+    $currentList = @($Candidates)
+    $showingFiltered = (-not [string]::IsNullOrWhiteSpace($FilteredWorkspace)) -and ($AllCandidates.Count -gt $Candidates.Count)
+
+    while ($true) {
+        $maxShow = [Math]::Min($currentList.Count, 6)
+        Write-Host ""
+        if ($showingFiltered) {
+            Write-Host "Multiple active sessions in $FilteredWorkspace ($maxShow). Choose one (Enter = [1], a = all paths, q = cancel):" -ForegroundColor Cyan
+        } else {
+            Write-Host "Multiple active main sessions detected ($maxShow). Choose one to fork (Enter = [1], q = cancel):" -ForegroundColor Cyan
         }
+        Write-Host ""
+        for ($i = 0; $i -lt $maxShow; $i++) {
+            $c = $currentList[$i]
+            $age = Format-RelativeAge -UtcTime $c.LastWriteUtc
+            $shortId = $c.ConversationId.Substring(0, 8)
+            Write-Host ("  [{0}] ({1}) {2}  [{3}]" -f ($i + 1), $age, $c.Title, $shortId) -ForegroundColor White
+            if (-not [string]::IsNullOrWhiteSpace($c.PrimaryWorkspace)) {
+                Write-Host ("      Path:   {0}" -f $c.PrimaryWorkspace) -ForegroundColor DarkCyan
+            }
+            if (-not [string]::IsNullOrWhiteSpace($c.LastSnippet)) {
+                Write-Host ("      Latest: {0}" -f $c.LastSnippet) -ForegroundColor DarkGray
+            }
+        }
+        Write-Host ""
+        $promptLabel = if ($showingFiltered) { "Select [1-$maxShow], a=all, q=cancel (default 1)" } else { "Select [1-$maxShow] (default 1)" }
+        $choice = Read-Host $promptLabel
+        $choice = ([string]$choice).Trim()
+        if ([string]::IsNullOrWhiteSpace($choice)) { return $currentList[0] }
+        if ($choice -ieq "q") { exit 0 }
+        if ($showingFiltered -and $choice -ieq "a") {
+            $currentList = @($AllCandidates)
+            $showingFiltered = $false
+            continue
+        }
+        $num = 0
+        if ([int]::TryParse($choice, [ref]$num) -and $num -ge 1 -and $num -le $maxShow) {
+            return $currentList[$num - 1]
+        }
+        Write-Host "Invalid selection; defaulting to [1]." -ForegroundColor Yellow
+        return $currentList[0]
     }
-    Write-Host ""
-    $choice = Read-Host "Select [1-$maxShow] (default 1)"
-    $choice = ([string]$choice).Trim()
-    if ([string]::IsNullOrWhiteSpace($choice)) { return $Candidates[0] }
-    if ($choice -ieq "q") { exit 0 }
-    $num = 0
-    if ([int]::TryParse($choice, [ref]$num) -and $num -ge 1 -and $num -le $maxShow) {
-        return $Candidates[$num - 1]
-    }
-    Write-Host "Invalid selection; defaulting to [1]." -ForegroundColor Yellow
-    return $Candidates[0]
 }
 
 function Format-AskQuestionCall {
@@ -761,13 +1158,58 @@ if ($isHookMode) {
 
 $agyExe = Resolve-AgyExecutable
 $discoveredCandidates = @()
+$filteredCandidates = @()
+$detectedWorkspaceFilter = ""
+$explicitWorkDirProvided = -not [string]::IsNullOrWhiteSpace($WorkDir)
 if ($InlineFromLatest -and [string]::IsNullOrWhiteSpace($TranscriptPath)) {
     $discoveredCandidates = @(Find-MainConversationCandidates -AppDataRoot $appDataDir -AgyPath $agyExe)
-    $selectedMain = Select-MainConversationInteractive -Candidates $discoveredCandidates -NoPrompt:$DryRun
+    $filteredCandidates = $discoveredCandidates
+
+    if ($discoveredCandidates.Count -gt 1) {
+        $targetFilterDir = ""
+        if ($explicitWorkDirProvided) {
+            $targetFilterDir = $WorkDir
+        } else {
+            $cwdNow = (Get-Location).Path
+            $homeNorm = Normalize-WorkspacePath -PathStr $env:USERPROFILE
+            $cwdNorm = Normalize-WorkspacePath -PathStr $cwdNow
+            $inWt = $FromWtHotkey -or (-not [string]::IsNullOrWhiteSpace($env:WT_SESSION))
+
+            if ($inWt) {
+                # Windows Terminal splitPane with custom commandline always starts in the default
+                # profile directory (%USERPROFILE%), so inspect the left sibling TermControl via UIA first.
+                $wtLeftWs = Resolve-WtLeftPaneWorkspace -Candidates $discoveredCandidates
+                if (-not [string]::IsNullOrWhiteSpace($wtLeftWs)) {
+                    $targetFilterDir = $wtLeftWs
+                } elseif ((-not $FromWtHotkey) -and $cwdNorm -and $cwdNorm -ne $homeNorm) {
+                    $targetFilterDir = $cwdNow
+                }
+            } else {
+                $targetFilterDir = $cwdNow
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($targetFilterDir)) {
+            $wsMatches = @(Filter-CandidatesByWorkspace -Candidates $discoveredCandidates -TargetDir $targetFilterDir)
+            if ($wsMatches.Count -gt 0) {
+                $filteredCandidates = $wsMatches
+                $detectedWorkspaceFilter = if ($wsMatches[0].PrimaryWorkspace) { $wsMatches[0].PrimaryWorkspace } else { $targetFilterDir }
+            }
+        }
+    }
+
+    $selectedMain = Select-MainConversationInteractive `
+        -Candidates $filteredCandidates `
+        -AllCandidates $discoveredCandidates `
+        -FilteredWorkspace $detectedWorkspaceFilter `
+        -NoPrompt:$DryRun
     if ($selectedMain) {
         $origConvId = $selectedMain.ConversationId
         $artifactDir = $selectedMain.ArtifactDir
         $TranscriptPath = $selectedMain.TranscriptPath
+        if ((-not $explicitWorkDirProvided) -and (-not [string]::IsNullOrWhiteSpace($selectedMain.PrimaryWorkspace)) -and (Test-Path -LiteralPath $selectedMain.PrimaryWorkspace)) {
+            $WorkDir = $selectedMain.PrimaryWorkspace
+        }
         if ([string]::IsNullOrWhiteSpace($Title) -and -not [string]::IsNullOrWhiteSpace($selectedMain.Title)) {
             $Title = "QA: $($selectedMain.Title)"
         }
@@ -832,14 +1274,26 @@ if ($InlineFromLatest) {
             remoteControl          = $remoteControlEnabled
             autoCleanOnExit        = $autoClean
             workDir                = $WorkDir
+            workspaceFilter        = $detectedWorkspaceFilter
             promptChars            = $fullPrompt.Length
+            filteredCandidates     = @($filteredCandidates | ForEach-Object {
+                [ordered]@{
+                    id        = $_.ConversationId
+                    status    = $_.Status
+                    title     = $_.Title
+                    workspace = $_.PrimaryWorkspace
+                    age       = (Format-RelativeAge -UtcTime $_.LastWriteUtc)
+                    snippet   = $_.LastSnippet
+                }
+            })
             activeMainCandidates   = @($discoveredCandidates | ForEach-Object {
                 [ordered]@{
-                    id      = $_.ConversationId
-                    status  = $_.Status
-                    title   = $_.Title
-                    age     = (Format-RelativeAge -UtcTime $_.LastWriteUtc)
-                    snippet = $_.LastSnippet
+                    id        = $_.ConversationId
+                    status    = $_.Status
+                    title     = $_.Title
+                    workspace = $_.PrimaryWorkspace
+                    age       = (Format-RelativeAge -UtcTime $_.LastWriteUtc)
+                    snippet   = $_.LastSnippet
                 }
             })
         } | ConvertTo-Json -Depth 5

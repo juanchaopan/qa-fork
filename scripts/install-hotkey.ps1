@@ -119,7 +119,7 @@ foreach ($kb in $keybindings) {
     }
 }
 
-$cmdLine = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$forkScript`" -InlineFromLatest"
+$cmdLine = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$forkScript`" -InlineFromLatest -FromWtHotkey"
 $newAction = [ordered]@{
     id      = $actionId
     name    = "Antigravity QA Fork"
